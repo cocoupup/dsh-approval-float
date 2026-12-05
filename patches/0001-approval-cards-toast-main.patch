@@ -1,5 +1,5 @@
 diff --git a/lib/main.js b/lib/main.js
-index 0000000..945cd25 100644
+index b9975b2..88e8d6d 100644
 --- a/lib/main.js
 +++ b/lib/main.js
 @@ -1,5 +1,5 @@
@@ -17,46 +17,25 @@ index 0000000..945cd25 100644
  //#region ../../node_modules/.pnpm/mime@4.1.1/node_modules/mime/dist/types/other.js
  const types$3 = {
  	"application/prs.cww": ["cww"],
-@@ -1472,7 +1473,15 @@ const DESKTOP_IPC = {
+@@ -1472,7 +1473,12 @@ const DESKTOP_IPC = {
  	nativeThemeSet: "dsh-desktop:native-theme-set",
  	windowFullscreen: "dsh-desktop:window-fullscreen",
  	windowsAppearance: "dsh-desktop:windows-appearance",
 -	windowsMenu: "dsh-desktop:windows-menu"
 +	windowsMenu: "dsh-desktop:windows-menu",
 +	approvalContext: "dsh-desktop:approval-context",
-+	approvalAsk: "dsh-desktop:approval-ask",
 +	approvalToast: "dsh-desktop:approval-toast",
 +	approvalToastNotice: "dsh-desktop:approval-toast-notice",
 +	approvalToastDiagnostic: "dsh-desktop:approval-toast-diagnostic",
 +	approvalToastCancel: "dsh-desktop:approval-toast-cancel",
-+	approvalSettle: "dsh-desktop:approval-settle",
-+	approvalNotice: "dsh-desktop:approval-notice"
  };
  /** Scheme of Desktop-owned application documents. */
  const SCHEME = "dsh-app";
-@@ -18085,6 +18094,458 @@ var DesktopUpdateDialog = class {
+@@ -18085,6 +18091,106 @@ var DesktopUpdateDialog = class {
  	}
  };
  //#endregion
 +//#region lib/types/approval-card.js
-+/** Channels available only to the isolated approval-card document. */
-+const APPROVAL_CARD_IPC = {
-+	status: "dsh-approval-card:status",
-+	changed: "dsh-approval-card:changed",
-+	respond: "dsh-approval-card:respond",
-+	resize: "dsh-approval-card:resize",
-+	dismiss: "dsh-approval-card:dismiss",
-+	pointer: "dsh-approval-card:pointer"
-+};
-+const approvalCardPage = "dsh-app://shell/approval-card.html";
-+/** Visible card width; must match .card width in renderer/approval-card.css. */
-+const APPROVAL_CARD_WIDTH = 362;
-+/** Transparent gutter the document reserves for the CSS drop shadow. */
-+const APPROVAL_CARD_GUTTER = 26;
-+/** Distance between the card's outer shadow and the owning window's edges. */
-+const APPROVAL_CARD_MARGIN = 14;
-+/** One notice card never outlives this window unless the user answers it. */
-+const APPROVAL_CARD_NOTICE_MS = 9000;
 +const APPROVAL_CARD_KEYS = /* @__PURE__ */ new Set([
 +	"key",
 +	"kind",
@@ -155,361 +134,22 @@ index 0000000..945cd25 100644
 +		focus: flag("focus", false)
 +	};
 +}
-+/**
-+ * Floating, frameless cards anchored to the bottom-right of the owner's display work area.
-+ *
-+ * The window is fully transparent and larger than the card so the document can paint its own
-+ * shadow (a transparent frameless window gets none from the compositor). Clicks outside the
-+ * card are forwarded to the window underneath by toggling mouse-ignore while the pointer is
-+ * over the transparent gutter.
-+ */
-+var DesktopApprovalCard = class {
-+	preload;
-+	parent;
-+	window;
-+	view;
-+	owner;
-+	cards = [];
-+	waiting = /* @__PURE__ */ new Map();
-+	notices = /* @__PURE__ */ new Map();
-+	revision = 0;
-+	height = 0;
-+	ignoring = true;
-+	anchor;
-+	disposed = false;
-+	cursorWatch;
-+	constructor(preload, parent) {
-+		this.preload = preload;
-+		this.parent = parent;
-+		ipcMain.handle(APPROVAL_CARD_IPC.status, (event) => {
-+			this.owned(event);
-+			return {
-+				revision: this.revision,
-+				cards: this.cards
-+			};
-+		});
-+		ipcMain.handle(APPROVAL_CARD_IPC.respond, (event, revision, key, action) => {
-+			this.owned(event);
-+			if (revision !== this.revision) throw new Error("desktop approval: stale card response");
-+			if (typeof key !== "string" || typeof action !== "string") throw new Error("desktop approval: invalid card response");
-+			return this.settle(key, action);
-+		});
-+		ipcMain.handle(APPROVAL_CARD_IPC.dismiss, (event, revision, key) => {
-+			this.owned(event);
-+			if (revision !== this.revision) throw new Error("desktop approval: stale card dismissal");
-+			if (typeof key !== "string") throw new Error("desktop approval: invalid card dismissal");
-+			this.close(key);
-+			return true;
-+		});
-+		ipcMain.on(APPROVAL_CARD_IPC.resize, (event, revision, height) => {
-+			if (this.disposed || revision !== this.revision) return;
-+			if (!this.ownedQuietly(event)) return;
-+			if (typeof height !== "number" || !Number.isFinite(height) || height < 0 || height > 4e3) return;
-+			this.paint(Math.ceil(height));
-+		});
-+		ipcMain.on(APPROVAL_CARD_IPC.pointer, (event, inside) => {
-+			if (this.disposed || !this.ownedQuietly(event)) return;
-+			this.ignore(inside !== true);
-+		});
-+	}
-+	/** Open (or reuse) the transparent surface owned by one window. */
-+	open(owner) {
-+		if (this.disposed || owner.isDestroyed()) return;
-+		if (this.window !== void 0 && this.window.isDestroyed()) this.destroyWindow();
-+		this.owner = owner;
-+		this.captureAnchor(owner);
-+		if (this.window !== void 0) return;
-+		const window = new BrowserWindow({
-+			width: APPROVAL_CARD_WIDTH + APPROVAL_CARD_GUTTER * 2,
-+			height: 240 + APPROVAL_CARD_GUTTER * 2,
-+			show: false,
-+			frame: false,
-+			transparent: true,
-+			backgroundColor: "#00000000",
-+			hasShadow: false,
-+			resizable: false,
-+			minimizable: false,
-+			maximizable: false,
-+			fullscreenable: false,
-+			skipTaskbar: true,
-+			alwaysOnTop: true,
-+			acceptFirstMouse: true,
-+			roundedCorners: false,
-+			webPreferences: {
-+				preload: this.preload,
-+				nodeIntegration: false,
-+				contextIsolation: true,
-+				sandbox: true,
-+				webSecurity: true,
-+				devTools: true,
-+				backgroundThrottling: false
-+			}
-+		});
-+		this.window = window;
-+		window.setAlwaysOnTop(true, "screen-saver");
-+		window.setVisibleOnAllWorkspaces(true, { visibleOnFullScreen: true });
-+		window.setIgnoreMouseEvents(true, { forward: true });
-+		this.ignoring = true;
-+		this.watchCursor();
-+		window.webContents.setWindowOpenHandler(() => ({ action: "deny" }));
-+		window.webContents.on("will-navigate", (event, url) => {
-+			if (url !== approvalCardPage) event.preventDefault();
-+		});
-+		window.webContents.on("will-redirect", (event) => event.preventDefault());
-+		window.webContents.on("did-finish-load", () => {
-+			if (this.disposed || this.window !== window) return;
-+			this.publish();
-+			this.reposition();
-+		});
-+		window.webContents.on("render-process-gone", () => this.destroyWindow());
-+		window.on("closed", () => {
-+			if (this.window === window) this.destroyWindow();
-+		});
-+		owner.on("move", this.onOwnerMove);
-+		owner.on("resize", this.onOwnerMove);
-+		owner.on("minimize", this.onOwnerMove);
-+		owner.on("restore", this.onOwnerMove);
-+		owner.on("show", this.onOwnerMove);
-+		owner.on("hide", this.onOwnerMove);
-+		owner.on("closed", this.onOwnerMove);
-+		window.loadURL(approvalCardPage).catch(() => this.destroyWindow());
-+	}
-+	onOwnerMove = () => {
-+		this.reposition();
-+	};
-+	validBounds(bounds) {
-+		return bounds !== null && typeof bounds === "object" && Number.isFinite(bounds.x) && Number.isFinite(bounds.y) && Number.isFinite(bounds.width) && Number.isFinite(bounds.height) && bounds.x > -3e4 && bounds.y > -3e4 && bounds.width > 0 && bounds.height > 0;
-+	}
-+	captureAnchor(owner) {
-+		if (owner === void 0 || owner.isDestroyed() || owner.isMinimized()) return;
-+		const bounds = owner.getBounds();
-+		if (!this.validBounds(bounds)) return;
-+		this.anchor = {
-+			bounds,
-+			workArea: screen.getDisplayMatching(bounds).workArea
-+		};
-+	}
-+	/**
-+	* Poll the pointer so clicks reach the cards.
-+	* `setIgnoreMouseEvents(..., { forward: true })` does not deliver move events while the
-+	* surface is layered, transparent and unfocused, so the surface would stay click-through
-+	* forever. hit-testing here is deterministic and keeps the renderer fast path optional.
-+	*/
-+	watchCursor() {
-+		if (this.cursorWatch !== void 0) return;
-+		this.cursorWatch = setInterval(() => {
-+			const window = this.window;
-+			if (this.disposed || window === void 0 || window.isDestroyed()) return;
-+			if (!window.isVisible()) {
-+				this.ignore(true);
-+				return;
-+			}
-+			if (this.cards.length === 0) {
-+				this.ignore(true);
-+				return;
-+			}
-+			const point = screen.getCursorScreenPoint();
-+			const bounds = window.getBounds();
-+			/* Only the card itself may swallow input; the shadow gutter stays click-through. */
-+			const inside = point.x >= bounds.x + APPROVAL_CARD_GUTTER && point.x < bounds.x + bounds.width - APPROVAL_CARD_GUTTER && point.y >= bounds.y + APPROVAL_CARD_GUTTER && point.y < bounds.y + bounds.height - APPROVAL_CARD_GUTTER;
-+			this.ignore(!inside);
-+		}, 90);
-+		if (typeof this.cursorWatch.unref === "function") this.cursorWatch.unref();
-+	}
-+	/** Resolve the window the cards belong to; `parent` may be a lazy getter. */
-+	ownerWindow() {
-+		const parent = this.parent;
-+		const owner = typeof parent === "function" ? parent() : parent;
-+		if (owner === void 0 || owner === null || owner.isDestroyed()) return void 0;
-+		return owner;
-+	}
-+	/** Ask the user; resolves to the chosen action id, or null when the card goes away. */
-+	ask(card) {
-+		const owner = this.ownerWindow();
-+		if (owner === void 0 || owner.isDestroyed()) return Promise.resolve(null);
-+		this.open(owner);
-+		if (this.window === void 0) return Promise.resolve(null);
-+		return new Promise((resolve) => {
-+			this.waiting.set(card.key, { resolve, card });
-+			this.cards = [...this.cards.filter((entry) => entry.key !== card.key), card];
-+			this.publish();
-+			this.reposition();
-+		});
-+	}
-+	/** Show a self-dismissing card; resolves to the chosen action id, or null on timeout/close. */
-+	notice(card) {
-+		const owner = this.ownerWindow();
-+		if (owner === void 0) return Promise.resolve(null);
-+		this.open(owner);
-+		if (this.window === void 0) return Promise.resolve(null);
-+		return new Promise((resolve) => {
-+			this.waiting.set(card.key, { resolve, card });
-+			const timer = setTimeout(() => this.close(card.key), card.timeoutMs ?? APPROVAL_CARD_NOTICE_MS);
-+			this.notices.set(card.key, timer);
-+			this.cards = [...this.cards.filter((entry) => entry.key !== card.key), card];
-+			this.publish();
-+			this.reposition();
-+		});
-+	}
-+	/** Remove one card; an unanswered ask resolves to null. */
-+	close(key) {
-+		const timer = this.notices.get(key);
-+		if (timer !== void 0) {
-+			clearTimeout(timer);
-+			this.notices.delete(key);
-+		}
-+		const waiting = this.waiting.get(key);
-+		if (waiting !== void 0) {
-+			this.waiting.delete(key);
-+			waiting.resolve(null);
-+		}
-+		const next = this.cards.filter((entry) => entry.key !== key);
-+		if (next.length === this.cards.length) return false;
-+		this.cards = next;
-+		this.publish();
-+		this.reposition();
-+		return true;
-+	}
-+	settle(key, action) {
-+		const waiting = this.waiting.get(key);
-+		if (waiting === void 0) {
-+			this.close(key);
-+			return null;
-+		}
-+		this.waiting.delete(key);
-+		waiting.resolve(action);
-+		this.cards = this.cards.filter((entry) => entry.key !== key);
-+		this.publish();
-+		this.reposition();
-+		return action;
-+	}
-+	/** Drop every card without answering: quit, policy change, or a destroyed window. */
-+	clear() {
-+		for (const timer of this.notices.values()) clearTimeout(timer);
-+		this.notices.clear();
-+		for (const waiting of [...this.waiting.values()]) waiting.resolve(null);
-+		this.waiting.clear();
-+		this.cards = [];
-+		this.publish();
-+		this.reposition();
-+	}
-+	publish() {
-+		const window = this.window;
-+		if (window === void 0 || window.isDestroyed() || window.webContents.isDestroyed()) return;
-+		this.revision += 1;
-+		window.webContents.send(APPROVAL_CARD_IPC.changed, {
-+			revision: this.revision,
-+			cards: this.cards
-+		});
-+	}
-+	/** Rebuild the card list and ask the document for its natural height. */
-+	paint(height) {
-+		this.height = height;
-+		this.reposition();
-+		if (height === 0) {
-+			this.ignore(true);
-+		}
-+	}
-+	reposition() {
-+		const window = this.window;
-+		const owner = this.ownerWindow() ?? this.owner;
-+		if (window === void 0 || window.isDestroyed()) return;
-+		if (owner === void 0 || owner.isDestroyed()) return this.destroyWindow();
-+		if (this.cards.length === 0) {
-+			window.hide();
-+			return;
-+		}
-+		this.captureAnchor(owner);
-+		const area = this.anchor?.workArea ?? screen.getPrimaryDisplay().workArea;
-+		const width = APPROVAL_CARD_WIDTH + APPROVAL_CARD_GUTTER * 2;
-+		const height = Math.max(Math.max(this.height, 0) + APPROVAL_CARD_GUTTER * 2, 80);
-+		const x = area.x + area.width - width - APPROVAL_CARD_MARGIN;
-+		const y = area.y + area.height - height - APPROVAL_CARD_MARGIN;
-+		window.setBounds({
-+			x,
-+			y,
-+			width,
-+			height
-+		});
-+		window.setAlwaysOnTop(true, "screen-saver");
-+		if (!window.isVisible()) window.showInactive();
-+		window.moveTop();
-+	}
-+	ignore(ignoring) {
-+		const window = this.window;
-+		if (window === void 0 || window.isDestroyed() || this.ignoring === ignoring) return;
-+		this.ignoring = ignoring;
-+		window.setIgnoreMouseEvents(ignoring, { forward: true });
-+	}
-+	owned(event) {
-+		if (!this.ownedQuietly(event)) throw new Error("desktop approval: rejected unowned card renderer");
-+	}
-+	ownedQuietly(event) {
-+		const window = this.window;
-+		if (window === void 0 || window.isDestroyed()) return false;
-+		if (event.sender !== window.webContents) return false;
-+		const frame = event.senderFrame;
-+		if (frame === null || frame !== window.webContents.mainFrame) return false;
-+		return frame.url === approvalCardPage;
-+	}
-+	destroyWindow() {
-+		const window = this.window;
-+		const owner = this.owner;
-+		this.clear();
-+		this.window = void 0;
-+		this.view = void 0;
-+		this.owner = void 0;
-+		this.height = 0;
-+		this.anchor = void 0;
-+		if (owner !== void 0 && !owner.isDestroyed()) {
-+			owner.removeListener("move", this.onOwnerMove);
-+			owner.removeListener("resize", this.onOwnerMove);
-+			owner.removeListener("minimize", this.onOwnerMove);
-+			owner.removeListener("restore", this.onOwnerMove);
-+			owner.removeListener("show", this.onOwnerMove);
-+			owner.removeListener("hide", this.onOwnerMove);
-+			owner.removeListener("closed", this.onOwnerMove);
-+		}
-+		if (window !== void 0 && !window.isDestroyed()) window.destroy();
-+	}
-+	/** Detach IPC and close the surface; the application is quitting. */
-+	dispose() {
-+		if (this.disposed) return;
-+		this.disposed = true;
-+		if (this.cursorWatch !== void 0) {
-+			clearInterval(this.cursorWatch);
-+			this.cursorWatch = void 0;
-+		}
-+		this.clear();
-+		this.destroyWindow();
-+		ipcMain.removeHandler(APPROVAL_CARD_IPC.status);
-+		ipcMain.removeHandler(APPROVAL_CARD_IPC.respond);
-+		ipcMain.removeHandler(APPROVAL_CARD_IPC.dismiss);
-+		ipcMain.removeAllListeners(APPROVAL_CARD_IPC.resize);
-+		ipcMain.removeAllListeners(APPROVAL_CARD_IPC.pointer);
-+	}
-+};
 +//#endregion
  //#region lib/types/browser-guests.js
  /** Main-process ownership and fixed isolation policy for Sidebar webview guests. */
  /** Owns workspace storage partitions independently from individual tab guests. */
-@@ -20430,6 +20891,8 @@ async function main() {
+@@ -20430,6 +20536,7 @@ async function main() {
  	const currentDialogWindow = () => welcomeWindow ?? mainWindow;
  	const updateOverlays = new DesktopUpdateOverlays();
  	const updateDialog = new DesktopUpdateDialog(fileURLToPath(new URL("./preload-update-dialog.cjs", import.meta.url)), () => locale, updateOverlays);
-+	const approvalCards = new DesktopApprovalCard(fileURLToPath(new URL("./preload-approval-card.cjs", import.meta.url)), () => mainWindow);
 +	const approvalToast = new DesktopApprovalToast();
  	const isMandatory = () => mandatoryPolicy?.state.blocking === true;
  	const ordinaryMessageBox = async (options, parent = currentDialogWindow()) => {
  		const controller = new AbortController();
-@@ -20982,6 +21445,54 @@ async function main() {
+@@ -20982,6 +21089,41 @@ async function main() {
  		assertProductSender(event);
  		await openUpdatePrompt();
  	});
-+	ipcMain.handle(DESKTOP_IPC.approvalAsk, async (event, card) => {
-+		assertProductSender(event);
-+		return approvalCards.ask(readApprovalCard(card, true));
-+	});
 +	ipcMain.handle(DESKTOP_IPC.approvalContext, (event) => {
 +		const window = assertProductSender(event);
 +		const bounds = window.getBounds();
@@ -545,24 +185,14 @@ index 0000000..945cd25 100644
 +		if (typeof key !== "string" || key.length === 0 || key.length > 60) throw new Error("dsh desktop: invalid approval toast key");
 +		return approvalToast.cancel(key);
 +	});
-+	ipcMain.handle(DESKTOP_IPC.approvalSettle, (event, key, action) => {
-+		assertProductSender(event);
-+		if (typeof key !== "string" || typeof action !== "string") throw new Error("dsh desktop: invalid approval settlement");
-+		return approvalCards.settle(key, action);
-+	});
-+	ipcMain.handle(DESKTOP_IPC.approvalNotice, (event, card) => {
-+		assertProductSender(event);
-+		approvalCards.notice(readApprovalCard(card, false));
-+	});
  	let configurationPrompt;
  	const showConfigurationError = () => {
  		configurationPrompt ??= Promise.resolve().then(async () => {
-@@ -21653,6 +22164,8 @@ async function main() {
+@@ -21653,6 +21795,7 @@ async function main() {
  		backgroundNotice?.dispose();
  		tray?.dispose();
  		stopAccount?.();
 +		approvalToast.dispose();
-+		approvalCards.dispose();
  		if (welcomeWindow !== void 0 && !welcomeWindow.isDestroyed()) welcomeWindow.hide();
  		if (mainWindow !== void 0 && !mainWindow.isDestroyed()) mainWindow.hide();
  		updateSchedule.dispose();

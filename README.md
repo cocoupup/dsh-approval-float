@@ -2,7 +2,7 @@
 
 > DSH 桌面审批浮窗 —— 主窗不在前台时，替 DeepSeek Harness 在 Windows 桌面弹审批卡和任务完成卡；全屏与勿扰之下横幅照常弹出。
 
-版本 `0.4.0` · Windows 桌面端 · 一个插件 + 一个宿主补丁，两部分缺一不可
+版本 `0.4.1` · Windows 桌面端 · 一个插件 + 一个宿主补丁，两部分缺一不可
 
 ![审批卡](docs/screenshots/card-approval.png)
 
@@ -64,7 +64,7 @@ DSH 内置的审批应答器在网关事件键上注册的是**追加型**监听
 
 **宿主补丁在做什么（`patches/` + `files/`）**
 
-上面这一切的 UI 与通道全部由宿主补丁提供：`DesktopApprovalCard` 浮卡窗口（按显示器工作区定位、感知焦点与空闲）、`DesktopApprovalToast` 原生 Windows 通知（QUNS 场景选择：`urgent`/`alarm`/`reminder`）、COM activator（Toast 点击回调回传桌面壳）、preload 桥（`cards.context/ask/toast/toastNotice/diagnostic/cancelToast/notice/settle` 八个方法）。
+上面这一切的 UI 与通道全部由宿主补丁提供：`DesktopApprovalToast` 原生 Windows 通知（QUNS 场景选择：`urgent`/`alarm`/`reminder`）、COM activator（Toast 点击回调回传桌面壳）、preload 桥（`cards.context` 返回焦点/最小化/可见性/空闲秒数；`cards.toast` / `toastNotice` / `diagnostic` / `cancelToast` 驱动 Toast）。
 
 ## 实际使用方式
 
@@ -97,7 +97,7 @@ DSH 内置的审批应答器在网关事件键上注册的是**追加型**监听
 dsh plugin install ./dsh-approval-float
 ```
 
-安装后重启 DSH。日志出现 `Approval Float 0.4.0 ready (single Windows popup)` 即加载成功（此时若未装宿主补丁，弹卡不工作，属预期）。
+安装后重启 DSH。日志出现 `Approval Float 0.4.1 ready (single Windows popup)` 即加载成功（此时若未装宿主补丁，弹卡不工作，属预期）。
 
 ### 第二步：装宿主补丁
 
@@ -158,8 +158,7 @@ dsh plugin remove dsh-approval-float
 copy resources\app\lib\main.js.orig resources\app\lib\main.js
 copy resources\app\lib\preload-app.cjs.orig resources\app\lib\preload-app.cjs
 # 删除拷入的文件：win-approval-toast.{js,ps1}、win-approval-toast-activator.cpp、
-# preload-approval-card.cjs、approval-toast-icon.png、renderer\approval-card.*、
-# renderer\approval-preview.*
+# approval-toast-icon.png
 # 可选：删除 %LOCALAPPDATA%\dsh-approval-float（编译产物 + 动作记录）
 # 可选：清除注册表 HKCU\Software\Classes\dsh-approval-float 与对应 CLSID 键
 ```
@@ -185,7 +184,7 @@ Windows Toast 行为矩阵：
 ## 仓库结构
 
 ```
-lib/                    # 插件本体（browser half：审批监听、浮卡路由、grants）
+lib/                    # 插件本体（browser half：审批监听、Toast 路由、grants）
   client.js             #   插件主逻辑
   index.js              #   插件 host half 空壳
 cordis.patch.yml        # 插件清单
@@ -197,10 +196,7 @@ files/
   lib/win-approval-toast.js                # Toast 引擎（场景选择、COM 通道、注册表）
   lib/win-approval-toast.ps1               # PowerShell Toast XML 渲染 + QUNS 查询
   lib/win-approval-toast-activator.cpp     # 原生 COM activator 源码（运行时自动编译）
-  lib/preload-approval-card.cjs            # 卡片窗口 preload 桥
   lib/approval-toast-icon.png              # Toast 图标
-  renderer/approval-card.{html,css,js}     # 浮卡 UI
-  renderer/approval-preview.{html,api.js}  # 独立预览页（壳不加载）
 docs/screenshots/                          # 上面的截图
 ```
 

@@ -1,6 +1,6 @@
 {
   "name": "dsh-approval-float",
-  "version": "0.4.0",
+  "version": "0.4.1",
   "private": true,
   "description": "Windows approvals and task-finished quick replies routed by DSH window state.",
   "type": "module",

@@ -1,25 +1,22 @@
 diff --git a/lib/preload-app.cjs b/lib/preload-app.cjs
-index 6e9372b..27ec52e 100644
+index 6e9372b..85132c8 100644
 --- a/lib/preload-app.cjs
 +++ b/lib/preload-app.cjs
-@@ -35,7 +35,15 @@ const DESKTOP_IPC = {
+@@ -35,7 +35,12 @@ const DESKTOP_IPC = {
  	nativeThemeSet: "dsh-desktop:native-theme-set",
  	windowFullscreen: "dsh-desktop:window-fullscreen",
  	windowsAppearance: "dsh-desktop:windows-appearance",
 -	windowsMenu: "dsh-desktop:windows-menu"
 +	windowsMenu: "dsh-desktop:windows-menu",
 +	approvalContext: "dsh-desktop:approval-context",
-+	approvalAsk: "dsh-desktop:approval-ask",
 +	approvalToast: "dsh-desktop:approval-toast",
 +	approvalToastNotice: "dsh-desktop:approval-toast-notice",
 +	approvalToastDiagnostic: "dsh-desktop:approval-toast-diagnostic",
 +	approvalToastCancel: "dsh-desktop:approval-toast-cancel",
-+	approvalSettle: "dsh-desktop:approval-settle",
-+	approvalNotice: "dsh-desktop:approval-notice"
  };
  //#endregion
  //#region lib/types/platform-ipc.js
-@@ -2051,8 +2059,7 @@ function createProductApi() {
+@@ -2051,8 +2056,7 @@ function createProductApi() {
  		},
  		updates: {
  			channels: {
@@ -29,27 +26,18 @@ index 6e9372b..27ec52e 100644
  				subscribe(listener) {
  					const handle = (_event, state) => {
  						listener(state);
-@@ -2074,6 +2081,23 @@ function createProductApi() {
+@@ -2074,6 +2078,14 @@ function createProductApi() {
  					electron.ipcRenderer.off(DESKTOP_IPC.updatesPresentation, handle);
  				};
  			}
 +		},
-+		/**
-+		 * Floating approval / notice cards anchored to this window.
-+		 *
-+		 * `ask` resolves to the id of the chosen action, or null when the card was dismissed,
-+		 * dropped, or the window went away. The desktop shell renders the card; all wording is
-+		 * produced here by the plugin that knows the session locale.
-+		 */
++		/** Desktop bridge: window context plus the single Windows Toast surface. */
 +		cards: {
 +			context: () => electron.ipcRenderer.invoke(DESKTOP_IPC.approvalContext),
-+			ask: (card) => electron.ipcRenderer.invoke(DESKTOP_IPC.approvalAsk, card),
 +			toast: (card) => electron.ipcRenderer.invoke(DESKTOP_IPC.approvalToast, card),
 +			toastNotice: (card) => electron.ipcRenderer.invoke(DESKTOP_IPC.approvalToastNotice, card),
 +			diagnostic: (stage, detail) => electron.ipcRenderer.invoke(DESKTOP_IPC.approvalToastDiagnostic, stage, detail),
 +			cancelToast: (key) => electron.ipcRenderer.invoke(DESKTOP_IPC.approvalToastCancel, key),
-+			notice: (card) => electron.ipcRenderer.invoke(DESKTOP_IPC.approvalNotice, card),
-+			settle: (key, action) => electron.ipcRenderer.invoke(DESKTOP_IPC.approvalSettle, key, action)
  		}
  	};
  }
