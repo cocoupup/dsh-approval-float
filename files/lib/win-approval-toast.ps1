@@ -1,22 +1,20 @@
-# Posts or withdraws one Windows toast for dsh-notify-me.
+# Posts or withdraws one Windows toast for dsh-approval-float.
 #
-# Called by lib/win-toast.js (host half) as:
-#   powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -File win-toast.ps1 \
+# Called by files/lib/win-approval-toast.js in the plugin host process as:
+#   powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -File win-approval-toast.ps1 \
 #       -Base64 <base64 JSON payload> [-RemoveTag <history tag>]
 #
-# The toast is posted under dsh-notify-me's own AUMID: lib/win-toast.js
+# The toast is posted under dsh-approval-float's own AUMID: win-approval-toast.js
 # registers it (a DisplayName, an IconUri app logo and a CustomActivator) before
-# the first toast goes out. Borrowing the DSH shell's AUMID instead made Windows
-# route every activation to DSH's COM activator, which silently dropped it — the
-# buttons only dismissed the toast (issue #41). On Windows 11 the CustomActivator
-# names an empty CLSID and clicks come back through the dsh-notify-me:// handler
-# registered in HKCU; on Windows 10 it names a real COM server
-# (lib/win-toast-activator.ps1) and the buttons activate in the background
-# instead.
+# the first toast goes out. On Windows 11 clicks come back through the
+# dsh-approval-float:// protocol handler registered in HKCU; on Windows 10 the
+# registered COM server receives the activations in the background instead.
 
 param(
     [Parameter(Mandatory = $true)][string]$Base64,
     [string]$RemoveTag = "",
+    # Report Windows' system-wide idle time (seconds since the last input) and exit.
+    [switch]$IdleSeconds,
     # Report the current Windows user-notification state and exit. Queried in a
     # dedicated mode because CreateToastNotifier fails with 0x80073D54 in a plain
     # non-packaged shell; this branch exits before the WinRT types load, so the
@@ -25,6 +23,31 @@ param(
 )
 
 $ErrorActionPreference = "Stop"
+
+if ($IdleSeconds) {
+    Add-Type -TypeDefinition @'
+using System;
+using System.Runtime.InteropServices;
+public static class DshApprovalIdle {
+    [StructLayout(LayoutKind.Sequential)]
+    public struct LASTINPUTINFO { public uint cbSize; public uint dwTime; }
+    [DllImport("user32.dll")]
+    public static extern bool GetLastInputInfo(ref LASTINPUTINFO plii);
+    [DllImport("kernel32.dll")]
+    public static extern uint GetTickCount();
+}
+'@
+    $info = New-Object DshApprovalIdle+LASTINPUTINFO
+    $info.cbSize = [uint32][System.Runtime.InteropServices.Marshal]::SizeOf([type][DshApprovalIdle+LASTINPUTINFO])
+    $idleMs = [int64]0
+    if ([DshApprovalIdle]::GetLastInputInfo([ref]$info)) {
+        $tick = [int64][DshApprovalIdle]::GetTickCount()
+        $idleMs = ($tick - [int64]$info.dwTime) -band 0xFFFFFFFF
+    }
+    $idleValue = [math]::Floor($idleMs / 1000)
+    [Console]::Out.Write("idleSeconds=$idleValue")
+    exit 0
+}
 
 if ($QueryNotificationState) {
     Add-Type -TypeDefinition @'
@@ -97,12 +120,8 @@ $actions = ""
 if ($inputs -ne "" -or $actionButtons -ne "") { $actions = '<actions>' + $inputs + $actionButtons + '</actions>' }
 
 # Body click: always go through our own protocol handler. The host records the
-# click for the page, raises the main window from the Electron main process, and
-# lets the plugin switch to the completed session.
-# dsh://open used to be the launch target with no session; it never raised a
-# minimized or tray-hidden window (issue #40), and when the shell had not
-# registered it every click opened the Store dialog instead (issue #54), so the
-# handler now records the click and launches nothing.
+# click for the waiting plugin request, which then switches to the completed
+# session; the plugin host also makes a best-effort attempt to raise DSH.
 if ($payload.openToken) {
     $launch = ' launch="dsh-approval-float://open?token=' + $payload.openToken + '"' + $activationAttribute
 } else {

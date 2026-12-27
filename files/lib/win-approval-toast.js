@@ -238,6 +238,64 @@ export class DesktopApprovalToast {
   }
 
   /**
+   * Read system-wide idle time (seconds since the last keyboard/mouse input) through
+   * the PowerShell helper's dedicated mode. Returns null when the query fails.
+   */
+  async systemIdleSeconds() {
+    return new Promise((resolve) => {
+      let child;
+      try {
+        child = this.spawnFn(this.psPath, [
+          "-NoProfile",
+          "-NonInteractive",
+          "-ExecutionPolicy",
+          "Bypass",
+          "-File",
+          this.scriptPath,
+          "-Base64",
+          Buffer.from("{}", "utf8").toString("base64"),
+          "-IdleSeconds"
+        ], {
+          windowsHide: true,
+          stdio: ["ignore", "pipe", "pipe"]
+        });
+      } catch (error) {
+        this.warn("[approval-toast] idle query failed: " + describeError(error));
+        resolve(null);
+        return;
+      }
+      let settled = false;
+      let stdout = "";
+      const finish = (result) => {
+        if (settled) return;
+        settled = true;
+        clearTimeout(timer);
+        resolve(result);
+      };
+      const timer = setTimeout(() => {
+        try { child.kill(); } catch { /* already gone */ }
+        finish(null);
+      }, 5000);
+      try {
+        child.stdout.setEncoding("utf8");
+        child.stdout.on("data", (chunk) => { stdout += chunk; });
+      } catch { /* a test child may not expose stdout */ }
+      try {
+        child.stderr.setEncoding("utf8");
+        child.stderr.on("data", () => {});
+      } catch { /* a test child may not expose stderr */ }
+      child.on("error", (error) => {
+        this.warn("[approval-toast] idle query failed: " + describeError(error));
+        finish(null);
+      });
+      child.on("close", (code) => {
+        const match = stdout.match(/idleSeconds=(\d+)/u);
+        finish(code === 0 && match !== null ? Number(match[1]) : null);
+      });
+    });
+  }
+
+  /**
    * Pick the toast scenario. "reminder" is the default persistent shape; a
    * suppressed user-notification state (fullscreen app, presentation mode,
    * quiet hours) folds plain reminders into Action Center without a banner, so

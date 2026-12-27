@@ -1,19 +1,44 @@
 {
   "name": "dsh-approval-float",
-  "version": "0.4.1",
-  "private": true,
-  "description": "Windows approvals and task-finished quick replies routed by DSH window state.",
+  "version": "0.5.0",
+  "description": "Windows approval requests and task-finished quick replies routed by DSH window state.",
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/cocoupup/dsh-approval-float.git"
+  },
+  "homepage": "https://github.com/cocoupup/dsh-approval-float#readme",
+  "bugs": {
+    "url": "https://github.com/cocoupup/dsh-approval-float/issues"
+  },
   "type": "module",
   "main": "lib/index.js",
+  "icon": "./assets/icon.png",
   "exports": {
     ".": "./lib/index.js",
     "./client": "./lib/client.js",
     "./cordis.patch.yml": "./cordis.patch.yml",
-    "./package.json": "./package.json"
+    "./package.json": "./package.json",
+    "./locale/*.json": "./locale/*.json",
+    "./icon": "./assets/icon.png"
   },
+  "files": [
+    "lib/",
+    "files/lib/win-approval-toast.js",
+    "files/lib/win-approval-toast.ps1",
+    "files/lib/win-approval-toast-activator.cpp",
+    "files/lib/approval-toast-icon.png",
+    "locale/",
+    "assets/icon.png",
+    "docs/",
+    "screenshots.json",
+    "README.md",
+    "LICENSE",
+    "cordis.patch.yml"
+  ],
   "engines": {
     "node": "^22.19.0 || >=24.0.0",
-    "dsh": "0.2.2-rc.5"
+    "dsh": "^0.4.0-rc.1"
   },
   "dsh": {
     "bundle": {
@@ -22,5 +47,12 @@
     "client": {
       "platform": "web"
     }
-  }
+  },
+  "keywords": [
+    "dsh-plugin",
+    "deepseek-harness",
+    "windows",
+    "notifications",
+    "approval"
+  ]
 }

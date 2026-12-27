@@ -1,227 +1,125 @@
 # dsh-approval-float
 
-> DSH 桌面审批浮窗 —— 主窗不在前台时，替 DeepSeek Harness 在 Windows 桌面弹审批卡和任务完成卡；全屏与勿扰之下横幅照常弹出。
+> Windows 审批提示与任务完成快捷回复 —— DeepSeek Harness 0.4.0-rc.1 的纯插件实现。
 
-版本 `0.4.1` · Windows 桌面端 · 一个插件 + 一个宿主补丁，两部分缺一不可
+当前版本 `0.5.0` · Windows 10/11 · 只需要安装插件，不修改 DSH 的 `app.asar`
 
-![审批卡](docs/screenshots/card-approval.png)
+![审批通知](docs/screenshots/card-approval.png)
 
-当会话请求权限（跑命令、写文件、动工作区外的东西）而主窗不在前台时，一张浮卡直接盖在你正在做的事上面；你点一下，结果原路送回会话，会话继续跑，不用切回去点"允许"。
+当会话请求权限，而 DSH 主窗不在前台时，插件用一条 Windows 原生通知显示审批请求；直接点通知上的 **允许 / 本会话允许 / 拒绝**，答案会送回原会话。
 
-任务完成卡（带快捷回复输入框）：
+任务完成通知带有快捷回复输入框，可以在桌面通知里直接续话，不需要切回 DSH。
 
-![任务完成卡](docs/screenshots/card-completion.png)
+![任务完成通知](docs/screenshots/card-completion.png)
 
-真实使用中的完整桌面效果（全屏浏览别的页面时，横幅照常出现在右下角）：
+全屏看图或浏览网页时，通知仍会出现在右下角：
 
-**命令审批横幅**（允许 / 本会话允许 / 拒绝，直接在横幅上点）：
+![全屏下的审批通知](docs/screenshots/fullscreen-approval.png)
 
-![全屏下的命令审批横幅](docs/screenshots/fullscreen-approval.png)
+![全屏下的任务完成通知](docs/screenshots/fullscreen-completion.png)
 
-**任务完成横幅**（带快捷回复输入框，在横幅里就能续话）：
+## 功能
 
-![全屏下的任务完成横幅](docs/screenshots/fullscreen-completion.png)
+### 审批请求
 
-## 插件在做什么（`lib/`）
+- 主窗前端处于前台、可见且用户未空闲时，交还 DSH 窗口内的原生审批。
+- 主窗失焦、最小化、隐藏，或用户空闲达到 180 秒时，改为显示一条 Windows 通知。
+- 通知提供三个操作：**允许**、**本会话允许**、**拒绝**。
+- “本会话允许”按会话 ID 与权限指纹记忆。指纹取请求理由第一个冒号前的稳定子句，只覆盖同一权限目标。
+- 请求被中止时立即撤回通知；外部客户端先完成审批时通过中止信号撤回。
+- 通知无法显示或发生错误时，交还 DSH 原生审批，不会丢请求。
 
-插件是常驻在 DSH 会话前端（web client bundle）里的一小段逻辑，站在审批请求的**第一顺位**上。它自己不画任何 UI——UI 全部来自宿主补丁注入的 `window.dshDesktop.cards` 桥接 API。具体职责：
+### 任务完成
 
-**审批请求接管（`approval/request`）**
+- 根会话从运行态结束为完成态时显示任务完成通知；子会话结束不提示。
+- 通知带输入框，输入内容并点击“发送”后，通过 `session.prompt([{ type: 'text', text }], 'queue')` 发回原会话。
+- 点击通知正文会切到完成的会话，并尽力把 DSH 主窗恢复到前台。
+- 发送或点击正文后，通知会从桌面与通知历史撤回。
 
-DSH 内置的审批应答器在网关事件键上注册的是**追加型**监听，插件永远排不进它后面。插件因此在同一个键上以 **prepend（前置）** 方式抢先注册，让自己的浮卡成为权威应答者；前置失败或环境没有桥接（web 构建、测试）时，内置的窗口内审批卡自动接手，请求永远不会丢。
+### 全屏 / 勿扰
 
-**状态判定**
+发送前查询 `SHQueryUserNotificationState`：
 
-每个审批请求进来时，先查宿主的桌面上下文（焦点 / 最小化 / 可见性 / 系统空闲秒数）：
+- 正常状态使用持久 `reminder` 场景。
+- 全屏、演示、勿扰等抑制状态在 Windows 11 22H2+ 使用 `urgent`，Windows 10 / 更早版本使用 `alarm`。
+- 查询失败安全回落 `reminder`。
+- 独占全屏 DirectX 游戏下 Windows 本身不画通知横幅，任何通知都受此系统限制。
 
-- 主窗聚焦、可见、你活跃 → **放行给 DSH 原生流程**（插件完全不介入）。
-- 否则 → 弹浮卡/Toast，由你在桌面上直接作答。
+## 架构：一个纯插件，Host + Client 两半边
 
-**三键审批 + 会话级授权记忆**
+| 半边 | 文件 | 职责 |
+| --- | --- | --- |
+| Host | `lib/index.js`、`lib/service.js`、`lib/routes.js`、`lib/approval-card.js` | 在 DSH 宿主进程内运行；管理通知任务、参数校验、任务归属与取消；注册仅回环可用的同源路由 `/dsh-approval-float/*` |
+| Host 原生层 | `files/lib/win-approval-toast.js`、`.ps1`、`.cpp` | 用 PowerShell / WinRT 发送与撤回 Windows 通知；用 HKCU 协议处理器 / COM activator 接收按钮和输入框回传 |
+| Client | `lib/client.js` | 监听 `approval/request`，判断窗口状态，执行会话级授权，发起通知并处理任务完成通知 |
 
-浮卡上三个按钮：
-
-- **允许**（`allow`）：本次放行。
-- **本会话允许**（`allow-session`）：把该请求的**权限指纹**记入本会话的授权表。指纹取 `request.reason` 第一个冒号前的稳定子句（例如 `escalate sandbox to danger-full-access`），而不是完整句子——因为模型每次尝试都会写不同的理由，按整句记忆按钮永远无效。同类请求后续直接放行，不再弹卡。
-- **拒绝**（`reject`）：回绝本次。
-
-授权表按**会话 ID** 隔离：你在 A 会话点的"本会话允许"不会波及 B 会话。
-
-**中断与撤回联动**
-
-工具调用在弹卡期间被中止（`request.signal` abort）时，插件立即调用宿主的 `cancelToast` 撤回桌面横幅并结算请求——不会留一张点给"已经死掉的请求"的卡。外部客户端（比如你在手机上）先把审批答掉时，桌面横幅同样在 300ms 级别内同步撤回。
-
-**任务完成卡（`task-finished`）**
-
-订阅会话状态流，主会话从 running → 结束的跳变触发完成卡（**子会话/子代理结束不提示**，避免刷屏）。卡上带快捷回复输入框：
-
-- 输入文字点"发送" → 插件通过原会话的会话服务把你的话**直接送回那个会话**（`session.prompt` 队列模式），等于在桌面卡片上远程"续话"。
-- 点开按钮 → 在 DSH 主窗打开该会话。
-
-**可观测性**
-
-插件全程上报诊断事件（`diagnostic`），并维护一组计数器：请求数、授权命中数、弹卡数、回落原生数、Toast 不可用数、任务回复数——排查"为什么没弹卡"时有据可查。
-
-**宿主补丁在做什么（`patches/` + `files/`）**
-
-上面这一切的 UI 与通道全部由宿主补丁提供：`DesktopApprovalToast` 原生 Windows 通知（QUNS 场景选择：`urgent`/`alarm`/`reminder`）、COM activator（Toast 点击回调回传桌面壳）、preload 桥（`cards.context` 返回焦点/最小化/可见性/空闲秒数；`cards.toast` / `toastNotice` / `diagnostic` / `cancelToast` 驱动 Toast）。
-
-## 实际使用方式
-
-1. 照常在 DeepSeek Harness 里和 AI 会话干活。
-2. 会话请求审批时，插件检查你的窗口状态：
-   - 主窗**在前台** → 审批照旧出现在**会话 UI 内**（原生行为，插件不介入）。
-   - 主窗**失焦 / 最小化 / 隐藏**，或你**空闲 ≥ 180 秒** → **浮卡**弹出，盖在当前窗口上。
-   - Toast 不可用时自动回落原生审批，不会丢请求。
-3. 点一个按钮——答案回传会话，会话继续跑。**"本会话允许"**按会话 ID + 权限指纹记录，只覆盖同一权限目标，同类请求不再打断你。
-4. 后台任务结束时，**完成卡**给出快捷回复输入框（如"继续"），不用切窗口；仅主会话触发，子会话结束不提示。
-5. 外部客户端（如其他设备）先完成审批时，桌面横幅 300ms 级别内同步撤回。
-
-## 两部分：插件 + 宿主补丁
-
-这个项目由两部分组成，**都要装**：
-
-| 部分 | 角色 | 装在哪 |
-|---|---|---|
-| **插件 `dsh-approval-float`**（本仓库 `lib/` + `cordis.patch.yml`） | 决定*何时*弹卡：监听审批请求、窗口状态、空闲检测、grants 记忆 | `%USERPROFILE%\.dsh\profiles\desktop\plugins\dsh-approval-float\` |
-| **宿主补丁**（本仓库 `patches/` + `files/`） | 让弹卡*成为可能*：给 DSH 桌面壳加 `window.dshDesktop.cards` API 与 Toast 管线 | DSH 安装目录 `resources\app\` |
-
-官方原版 DSH 桌面壳没有 `cards` 桥接 API——只装插件会**静默失效**（安装成功但弹不出来）。
+不需要桌面壳桥接，不修改 Electron 的 `main.js` / `preload-app.cjs`，不需要给 `resources/app.asar` 打补丁。
 
 ## 安装
 
-### 第一步：装插件
+环境要求：
+
+- Windows 10 / 11。
+- DeepSeek Harness `0.4.0-rc.1`（`engines.dsh` 为 `^0.4.0-rc.1`）。
+- 系统自带的 Windows PowerShell 5.1、`wscript.exe`、`reg.exe`。
+- 首次显示通知时会注册原生 activator；这一步会自动用 MSVC 编译 `win-approval-toast-activator.cpp`，需要本机有 Visual Studio Build Tools 的 C++ 工具链。编译失败或缺少工具链时通知不可用，审批自动回退到窗口内原生流程。
+
+安装方式：
+
+1. 在 DSH 的插件管理器中添加本仓库目录，或在插件市场安装 `dsh-approval-float`。
+2. 确认插件行 `dsh-approval-float` 为启用状态；如果没有自动生效，重启 DSH。
+3. 不需要安装任何宿主补丁，也不要修改 DSH 安装目录里的文件。
+
+安装后没有需要填写的配置项。空闲阈值固定为 180 秒。
+
+## 验证
+
+1. 让一个会话发起审批请求，然后把 DSH 窗口点到后台。
+2. 右下角应出现 Windows 通知，包含“允许 / 本会话允许 / 拒绝”。点击后原请求继续。
+3. 让一个主会话运行到结束，切到其他窗口，应出现带回复输入框的任务完成通知。
+
+开发时可手动调用：`__dshApprovalFloat.demo()` 显示一条审批通知，`__dshApprovalFloat.notice()` 显示一条任务完成通知。
+
+## 本地文件、注册表与隐私
+
+插件不发起外部网络请求。Host 路由只监听 DSH 本机 Web 服务，要求 DSH 的已认证同源会话。
+
+会在本机创建以下内容：
+
+- `%LOCALAPPDATA%\dsh-approval-float\`：`win-approval-toast-activator.exe`、`approval-handler.vbs`、`actions\` 动作通道、编译缓存与 `diagnostics.log`。
+- 注册表 `HKCU\Software\Classes\dsh-approval-float`：通知点击使用的协议处理器。
+- 注册表 `HKCU\Software\Classes\AppUserModelId\dsh-approval-float`：通知使用的独立 AUMID 与图标。
+- 注册表 `HKCU\Software\Classes\CLSID\{C4A9E1D7-6F28-4B53-8A91-3E7D0B5C2F64}`：任务完成输入框需要的 COM activator。
+
+审批理由、快捷回复文本和会话路径只在本机 DSH、插件与 Windows 通知系统之间传递；快捷回复文本可能短暂写入 `actions\` 目录后由 Host 读取并删除。插件不读取凭据。
+
+## 卸载
+
+在 DSH 的插件管理中移除 `dsh-approval-float`，或执行 `dsh plugin remove dsh-approval-float`。
+
+可选清理：
 
 ```powershell
-# 在 DSH 插件目录解压本仓库后：
-dsh plugin install ./dsh-approval-float
-```
-
-安装后重启 DSH。日志出现 `Approval Float 0.4.1 ready (single Windows popup)` 即加载成功（此时若未装宿主补丁，弹卡不工作，属预期）。
-
-### 第二步：装宿主补丁
-
-前置要求：Windows、DeepSeek Harness 桌面版 **0.2.2-rc.5**、PATH 里有 `git`、activator 需要一套 C++ 编译工具链（Visual Studio/Build Tools 的 MSVC）——缺了会在第一次弹 Toast 时自动编译（约 60 秒内，仅一次）。
-
-```powershell
-# 1. 找到桌面壳目录：<安装目录>\resources\app（解包布局）。补丁目标：
-#    lib/main.js 和 lib/preload-app.cjs
-
-# 2. 备份这两个文件
-copy resources\app\lib\main.js resources\app\lib\main.js.orig
-copy resources\app\lib\preload-app.cjs resources\app\lib\preload-app.cjs.orig
-
-# 3. 打补丁（仓库与目标文件均为 LF；需禁用 autocrlf）
-#    在 resources\app 目录内执行（补丁内的路径是 lib/main.js、lib/preload-app.cjs）：
-git -c core.autocrlf=false apply <补丁目录>\patches\0001-approval-cards-toast-main.patch
-git -c core.autocrlf=false apply <补丁目录>\patches\0002-approval-cards-preload.patch
-
-# 4. 复制新增文件
-copy <补丁目录>\files\lib\* resources\app\lib\
-copy <补丁目录>\files\renderer\* resources\app\renderer\
-
-# 5. 重启 DSH
-```
-
-### 让 AI 替你装
-
-如果你已经在用带 AI 会话的 DSH，把这段直接粘进会话里：
-
-```text
-请帮我安装 dsh-approval-float 桌面审批浮窗（插件 + 宿主补丁两部分）。步骤：
-
-1. 从 https://github.com/<you>/dsh-approval-float 下载仓库（或解压我给你的 zip）到临时目录。
-2. 装插件：把仓库 lib/ 目录与 cordis.patch.yml、package.json 组成的插件目录放进 %USERPROFILE%\.dsh\profiles\desktop\plugins\dsh-approval-float\（或执行 dsh plugin install）。
-3. 装宿主补丁：确认 DSH 桌面版安装目录（默认 %LOCALAPPDATA%\Programs\DeepSeek Harness\resources\app 或自定义安装路径下的 resources\app），确认 lib/main.js 和 lib/preload-app.cjs 存在，先备份为 .orig。
-4. 在 resources\app 目录内执行：
-   git -c core.autocrlf=false apply <仓库目录>\patches\0001-approval-cards-toast-main.patch
-   git -c core.autocrlf=false apply <仓库目录>\patches\0002-approval-cards-preload.patch
-   如果 apply 失败，停下来告诉我 DSH 版本号，不要强行打补丁。
-5. 把仓库 files\lib\ 下的所有文件复制到 resources\app\lib\，files\renderer\ 下的所有文件复制到 resources\app\renderer\。
-6. 重启 DSH 桌面端，然后在一个会话里触发一次审批（比如让它跑一条命令），点开 DSH 窗口外，验证浮卡真的弹出来了、点"允许"后会话继续跑。
-7. 验证通过后删除临时下载目录。
-```
-
-### 验证安装成功
-
-在 DSH 会话里触发任意审批请求（比如让 agent 跑一条命令），然后**把鼠标点到 DSH 窗口外**。稍等片刻浮卡应弹出；点"允许"，会话应继续推进，不需要你切回去。
-
-如果没弹：检查 `resources\app\renderer\` 下卡片文件是否存在，`fc resources\app\lib\main.js resources\app\lib\main.js.orig` 应显示差异（说明补丁已套用）。
-
-### 卸载
-
-```powershell
-# 插件
-dsh plugin remove dsh-approval-float
-
-# 宿主补丁：还原备份
-copy resources\app\lib\main.js.orig resources\app\lib\main.js
-copy resources\app\lib\preload-app.cjs.orig resources\app\lib\preload-app.cjs
-# 删除拷入的文件：win-approval-toast.{js,ps1}、win-approval-toast-activator.cpp、
-# approval-toast-icon.png
-# 可选：删除 %LOCALAPPDATA%\dsh-approval-float（编译产物 + 动作记录）
-# 可选：清除注册表 HKCU\Software\Classes\dsh-approval-float 与对应 CLSID 键
+Remove-Item -Recurse -Force "$env:LOCALAPPDATA\dsh-approval-float"
+reg delete "HKCU\Software\Classes\dsh-approval-float" /f
+reg delete "HKCU\Software\Classes\AppUserModelId\dsh-approval-float" /f
+reg delete "HKCU\Software\Classes\CLSID\{C4A9E1D7-6F28-4B53-8A91-3E7D0B5C2F64}" /f
 ```
 
 ## 兼容性
 
-| DSH 桌面壳 | 状态 |
-|---|---|
-| 0.2.2-rc.5（Windows） | 已验证：补丁干净套用，重放结果与运行版本一致 |
-| 其他版本 | 大概率无法逐字节套用；补丁是针对 0.2.2-rc.5 桌面壳生成的 |
+| DSH 版本 | 状态 |
+| --- | --- |
+| `0.4.0-rc.1` | 已验证：插件可安装并激活，Host 路由注册成功，原生 Toast 的发送 / 快捷回复回传 / 撤回探针通过 |
+| `0.2.2-rc.5` 及更早版本 | 不支持 0.5.0；旧版需要宿主补丁，请使用历史版本 `0.4.1` |
 
-Windows Toast 行为矩阵：
+## 已知限制
 
-| Windows 版本 | 全屏/勿扰下通道 | 说明 |
-|---|---|---|
-| Win11 22H2+（build ≥ 22621） | `urgent` | 系统紧急通知通道，横幅可见 |
-| Win10 / 更早 Win11 | `alarm` | 报警通道，同样可越过勿扰 |
-| 任何版本（非全屏/勿扰） | `reminder` | 持久显示，不自动消失 |
-
-- 系统通知状态查询失败时安全回落 `reminder`，不会报错。
-- **唯一弹不出的场景：独占全屏 DirectX 游戏**——Windows 通知系统在该场景本身不画横幅，任何通道都一样，属系统行为。
-
-## 仓库结构
-
-```
-lib/                    # 插件本体（browser half：审批监听、Toast 路由、grants）
-  client.js             #   插件主逻辑
-  index.js              #   插件 host half 空壳
-cordis.patch.yml        # 插件清单
-package.json
-patches/
-  0001-approval-cards-toast-main.patch     # 宿主 lib/main.js diff（仅特性 hunks）
-  0002-approval-cards-preload.patch        # 宿主 lib/preload-app.cjs diff
-files/
-  lib/win-approval-toast.js                # Toast 引擎（场景选择、COM 通道、注册表）
-  lib/win-approval-toast.ps1               # PowerShell Toast XML 渲染 + QUNS 查询
-  lib/win-approval-toast-activator.cpp     # 原生 COM activator 源码（运行时自动编译）
-  lib/approval-toast-icon.png              # Toast 图标
-docs/screenshots/                          # 上面的截图
-```
-
-## 测试说明
-
-离线回归套件（Node 直接跑，无需 DSH 实例）：
-
-- `harness-approval-toast.mjs` — Toast 模块：场景选择、token 生命周期、注册表写入、PS1 渲染（43 断言）
-- `harness-approval-card-main.mjs` — DesktopCardWindow 生命周期：创建/应答/超时/销毁（21）
-- `harness-approval-contract.mjs` — preload API 与主进程 handler 的 IPC 契约（14）
-- `harness-approval-float.cjs` — 插件 half：空闲检测、grants、Toast 路由（mock desktop）
-
-人工验证：设置全屏应用或勿扰状态，在 DSH 会话里触发审批，确认 Toast 横幅可见且按钮能结算待审批项（已在 Windows 11 build 26300、QUNS state=2 → `urgent` 上验证）。
-
-## 隐私说明
-
-- 插件**零网络出口**：没有任何 fetch / WebSocket / 外部请求，全部数据走 DSH 本机 IPC。
-- 不读写你的文件，不访问凭证
-- 卡片上显示的内容仅限审批请求标题/正文和任务所在项目路径（`cwd`），这些本来就会出现在你自己的屏幕上。
-
-## 范围与来源声明
-
-- 宿主补丁**只含特性 hunks**。开发机桌面壳上的本地杂项改动（installer 交接钩子、`--max-http-header-size` 
-- README 截图来自真实使用中的卡片，仅展示 UI 样式。
+- 独占全屏 DirectX 游戏下不显示横幅，属于 Windows 通知系统行为。
+- 通过通知正文恢复 DSH 主窗是尽力而为（Win32 `ShowWindowAsync` / `SetForegroundWindow`）；Windows 的前台锁可能阻止抢焦点，但会话切换仍会在 DSH 内完成。
+- 首次通知注册依赖本机 MSVC 工具链。
+- 旧版本 `0.4.1` 使用 `app.asar` 宿主补丁并只支持 DSH `0.2.2-rc.5`；从 `0.5.0` 起不再使用宿主补丁。
 
 ## License
 
-MIT
+MIT。详见 [LICENSE](LICENSE)。
