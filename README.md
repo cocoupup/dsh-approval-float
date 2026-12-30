@@ -1,6 +1,6 @@
 # dsh-approval-float
 
-> Windows 审批提示与任务完成快捷回复 —— DeepSeek Harness 0.4.0-rc.1 的纯插件实现。
+> Windows 审批提示与任务完成快捷回复 —— DeepSeek Harness 0.4.0-rc.1 / 0.4.0-rc.2 的纯插件实现。
 
 当前版本 `0.5.0` · Windows 10/11 · 只需要安装插件，不修改 DSH 的 `app.asar`
 
@@ -60,7 +60,7 @@
 环境要求：
 
 - Windows 10 / 11。
-- DeepSeek Harness `0.4.0-rc.1`（`engines.dsh` 为 `^0.4.0-rc.1`）。
+- DeepSeek Harness `0.4.0-rc.1` / `0.4.0-rc.2`（`engines.dsh` 为 `^0.4.0-rc.1`）。
 - 系统自带的 Windows PowerShell 5.1、`wscript.exe`、`reg.exe`。
 - 首次显示通知时会注册原生 activator；这一步会自动用 MSVC 编译 `win-approval-toast-activator.cpp`，需要本机有 Visual Studio Build Tools 的 C++ 工具链。编译失败或缺少工具链时通知不可用，审批自动回退到窗口内原生流程。
 
@@ -111,6 +111,7 @@ reg delete "HKCU\Software\Classes\CLSID\{C4A9E1D7-6F28-4B53-8A91-3E7D0B5C2F64}" 
 | DSH 版本 | 状态 |
 | --- | --- |
 | `0.4.0-rc.1` | 已验证：插件可安装并激活，Host 路由注册成功，原生 Toast 的发送 / 快捷回复回传 / 撤回探针通过 |
+| `0.4.0-rc.2` | 已验证（2026-12-30）：插件为 active，Host 路由鉴权正常；升级后任务完成通知实机发送 / 撤回成功，离线回归通过 |
 | `0.2.2-rc.5` 及更早版本 | 不支持 0.5.0；旧版需要宿主补丁，请使用历史版本 `0.4.1` |
 
 ## 已知限制
