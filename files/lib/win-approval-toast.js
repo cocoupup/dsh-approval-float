@@ -296,29 +296,21 @@ export class DesktopApprovalToast {
   }
 
   /**
-   * Pick the toast scenario. "reminder" is the default persistent shape; a
-   * suppressed user-notification state (fullscreen app, presentation mode,
-   * quiet hours) folds plain reminders into Action Center without a banner, so
-   * the toast switches to "urgent" (Windows 11 22H2 / build >= 22621) or
-   * "alarm" (Windows 10 and older) — the scenarios that break through. Both
-   * scenarios keep the toast on screen, so persist semantics are unchanged.
+   * Record the scenario the PowerShell helper resolved from its in-process QUNS
+   * query. "reminder" is the default persistent shape; suppressed states
+   * (fullscreen app, presentation mode, quiet hours) use "urgent" on Windows 11
+   * 22H2+ and "alarm" on older builds. The mapping lives in win-approval-toast.ps1
+   * so posting one toast needs a single PowerShell launch.
    */
-  scenarioFor(state) {
-    const suppressed = state === 1 || state === 2 || state === 3 || state === 4;
-    if (!suppressed) return "reminder";
-    return this.osBuild >= URGENT_MIN_BUILD ? "urgent" : "alarm";
-  }
-
-  /**
-   * Resolve the payload scenario/audio pair for one toast, logging the QUNS
-   * state that drove the choice. Returns { scenario, audio }.
-   */
-  async pickScenario(kind, key) {
-    const state = await this.queryNotificationState();
-    const scenario = this.scenarioFor(state);
-    const audio = '<audio silent="true"/>';
-    this.trace("scenario-selected", { kind, key, state, scenario });
-    return { scenario, audio };
+  traceScenario(kind, key, stdout) {
+    const match = /state=(-?\d+)\s+scenario=(reminder|urgent|alarm)/u.exec(stdout || "");
+    if (match === null) return;
+    this.trace("scenario-selected", {
+      kind,
+      key,
+      state: Number(match[1]),
+      scenario: match[2]
+    });
   }
 
   trace(event, detail = {}) {
@@ -353,7 +345,7 @@ export class DesktopApprovalToast {
           ...args
         ], {
           windowsHide: true,
-          stdio: ["ignore", "ignore", "pipe"]
+          stdio: ["ignore", "pipe", "pipe"]
         });
       } catch (error) {
         resolve({ ok: false, detail: describeError(error) });
@@ -361,11 +353,12 @@ export class DesktopApprovalToast {
       }
       let settled = false;
       let stderr = "";
+      let stdout = "";
       const finish = (result) => {
         if (settled) return;
         settled = true;
         clearTimeout(timer);
-        resolve(result);
+        resolve({ ...result, stdout });
       };
       const timer = setTimeout(() => {
         try {
@@ -375,6 +368,14 @@ export class DesktopApprovalToast {
         }
         finish({ ok: false, detail: "timeout" });
       }, 20000);
+      try {
+        child.stdout.setEncoding("utf8");
+        child.stdout.on("data", (chunk) => {
+          stdout += chunk;
+        });
+      } catch {
+        // A test child may not expose stdout.
+      }
       try {
         child.stderr.setEncoding("utf8");
         child.stderr.on("data", (chunk) => {
@@ -579,7 +580,6 @@ export class DesktopApprovalToast {
     const tokens = [allowToken, rejectToken, openToken, ...(sessionToken ? [sessionToken] : [])];
     const tag = this.nextTag();
     const body = [text(card.question, 600), text(card.detail, 1200)].filter(Boolean).join("\n");
-    const { scenario, audio } = await this.pickScenario("approval", card.key);
     const payload = {
       aumid: APPROVAL_TOAST_AUMID,
       title: text(card.title, 160) || "DeepSeek Harness",
@@ -594,8 +594,11 @@ export class DesktopApprovalToast {
       rejectText: labels.get("reject") || "拒绝",
       sound: false,
       persist: true,
-      scenario,
-      audio,
+      // Resolve QUNS inside the posting helper: one PowerShell launch instead of two.
+      scenario: "auto",
+      osBuild: this.osBuild,
+      urgentMinBuild: URGENT_MIN_BUILD,
+      audio: '<audio silent="true"/>',
       comActivation: this.comActivation
     };
     const encoded = Buffer.from(JSON.stringify(payload), "utf8").toString("base64");
@@ -605,6 +608,7 @@ export class DesktopApprovalToast {
       this.warn("[approval-toast] could not post Windows approval toast: " + posted.detail);
       return null;
     }
+    this.traceScenario("approval", card.key, posted.stdout);
 
     return new Promise((resolve) => {
       this.pending.set(card.key, { resolve, tag, tokens, notice: false });
@@ -631,7 +635,6 @@ export class DesktopApprovalToast {
     const tokens = [sendToken, openToken];
     const tag = this.nextTag();
     const body = [text(card.question, 600), text(card.detail, 1200)].filter(Boolean).join("\n");
-    const { scenario, audio } = await this.pickScenario("notice", card.key);
     const payload = {
       aumid: APPROVAL_TOAST_AUMID,
       kind: "notice",
@@ -645,8 +648,11 @@ export class DesktopApprovalToast {
       openToken,
       sound: false,
       persist: this.persistNotices,
-      scenario,
-      audio,
+      // Resolve QUNS inside the posting helper: one PowerShell launch instead of two.
+      scenario: "auto",
+      osBuild: this.osBuild,
+      urgentMinBuild: URGENT_MIN_BUILD,
+      audio: '<audio silent="true"/>',
       comActivation: this.comActivation
     };
     const encoded = Buffer.from(JSON.stringify(payload), "utf8").toString("base64");
@@ -656,6 +662,7 @@ export class DesktopApprovalToast {
       this.warn("[approval-toast] could not post Windows task-finished toast: " + posted.detail);
       return null;
     }
+    this.traceScenario("notice", card.key, posted.stdout);
     this.trace("notice-posted", { key: card.key, tag });
 
     return new Promise((resolve) => {

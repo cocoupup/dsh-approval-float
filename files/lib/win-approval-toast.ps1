@@ -19,10 +19,35 @@ param(
     # dedicated mode because CreateToastNotifier fails with 0x80073D54 in a plain
     # non-packaged shell; this branch exits before the WinRT types load, so the
     # query works from anywhere.
-    [switch]$QueryNotificationState
+    [switch]$QueryNotificationState,
+    # Diagnostic helper: resolve the toast scenario for an explicit QUNS state and
+    # OS build, print it and exit without showing a notification. Used by the
+    # offline regression to check the mapping below.
+    [int]$ScenarioForState = -1,
+    [int]$ScenarioOsBuild = 0
 )
 
 $ErrorActionPreference = "Stop"
+
+# QUNS state -> toast scenario. States 1-4 are suppressed (quiet time, fullscreen /
+# presentation, D3D fullscreen, presentation mode); Windows 11 22H2+ can use
+# "urgent", older builds use "alarm". The posting path resolves this in-process so
+# a toast no longer needs a separate -QueryNotificationState PowerShell launch.
+function Resolve-DshApprovalScenario {
+    param([int]$State, [int]$Build, [int]$UrgentMinBuild = 22621)
+    if ($State -ge 1 -and $State -le 4) {
+        if ($Build -ge $UrgentMinBuild) { return "urgent" }
+        return "alarm"
+    }
+    return "reminder"
+}
+
+if ($ScenarioForState -ge 0) {
+    $scenarioBuild = $ScenarioOsBuild
+    if ($scenarioBuild -le 0) { $scenarioBuild = [int][Environment]::OSVersion.Version.Build }
+    [Console]::Out.Write("scenario=" + (Resolve-DshApprovalScenario -State $ScenarioForState -Build $scenarioBuild))
+    exit 0
+}
 
 if ($IdleSeconds) {
     Add-Type -TypeDefinition @'
@@ -78,6 +103,29 @@ function XmlEscape([string]$Value) {
 
 $payloadText = [Text.Encoding]::UTF8.GetString([Convert]::FromBase64String($Base64))
 $payload = $payloadText | ConvertFrom-Json
+
+# The host sends scenario "auto": query the user-notification state in this same
+# process before building the XML. This avoids a separate PowerShell startup
+# (and its Add-Type compile) for every toast.
+$autoScenario = $false
+$qunsState = 0
+$scenarioName = ""
+if ($payload.scenario -eq "auto") {
+    $autoScenario = $true
+    Add-Type -TypeDefinition @'
+using System;
+using System.Runtime.InteropServices;
+public static class DshApprovalQuns {
+    [DllImport("shell32.dll")]
+    public static extern int SHQueryUserNotificationState(out int state);
+}
+'@
+    $null = [DshApprovalQuns]::SHQueryUserNotificationState([ref]$qunsState)
+    $urgentMin = 22621
+    if ($payload.urgentMinBuild) { $urgentMin = [int]$payload.urgentMinBuild }
+    $scenarioName = Resolve-DshApprovalScenario -State $qunsState -Build ([int]$payload.osBuild) -UrgentMinBuild $urgentMin
+}
+
 $notifier = [Windows.UI.Notifications.ToastNotificationManager]::CreateToastNotifier($payload.aumid)
 
 if ($RemoveTag -ne "") {
@@ -130,15 +178,17 @@ if ($payload.openToken) {
 
 # Two alerts have to outlive the platform's own few seconds: an unanswered
 # approval, and any alert under the "never close" policy — the page channel used
-# to hold those itself. The host half picks the scenario (see win-approval-toast.js):
-# "reminder" is the default persistent shape, while "urgent" (Windows 11 22H2+) or
-# "alarm" (Windows 10 / older) are the only scenarios whose banners break through
-# focus-assist / quiet-hours / most fullscreen suppression (QUNS_BUSY et al),
-# where plain reminders are silently folded into Action Center. The host also
-# supplies $payload.audio directly so the sound node travels with the chosen
-# scenario.
+# to hold those itself. The scenario is resolved in-process from a QUNS query
+# (Resolve-DshApprovalScenario): "reminder" is the default persistent shape, while
+# "urgent" (Windows 11 22H2+) or "alarm" (Windows 10 / older) are the only
+# scenarios whose banners break through focus-assist / quiet-hours / most
+# fullscreen suppression (QUNS_BUSY et al), where plain reminders are silently
+# folded into Action Center. An explicit payload.scenario is still honored for
+# diagnostics; the host sends "auto".
 $scenario = ""
-if ($payload.scenario -eq "urgent" -or $payload.scenario -eq "alarm" -or $payload.scenario -eq "reminder") {
+if ($autoScenario) {
+    $scenario = ' scenario="' + $scenarioName + '"'
+} elseif ($payload.scenario -eq "urgent" -or $payload.scenario -eq "alarm" -or $payload.scenario -eq "reminder") {
     $scenario = ' scenario="' + $payload.scenario + '"'
 }
 $audio = if ($payload.audio) { $payload.audio } elseif (-not $payload.sound) { '<audio silent="true"/>' } else { '<audio loop="false"/>' }
@@ -154,3 +204,6 @@ $toast = [Windows.UI.Notifications.ToastNotification]::new($doc)
 $toast.Group = "dsh-approval-float"
 if ($payload.tag) { $toast.Tag = $payload.tag }
 $notifier.Show($toast)
+if ($autoScenario) {
+    [Console]::Out.Write("state=$qunsState scenario=$scenarioName")
+}

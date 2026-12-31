@@ -1,6 +1,6 @@
 {
   "name": "dsh-approval-float",
-  "version": "0.5.0",
+  "version": "0.5.1",
   "description": "Windows approval requests and task-finished quick replies routed by DSH window state.",
   "license": "MIT",
   "repository": {

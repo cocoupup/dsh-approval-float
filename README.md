@@ -2,7 +2,7 @@
 
 > Windows 审批提示与任务完成快捷回复 —— DeepSeek Harness 0.4.0-rc.1 / 0.4.0-rc.2 的纯插件实现。
 
-当前版本 `0.5.0` · Windows 10/11 · 只需要安装插件，不修改 DSH 的 `app.asar`
+当前版本 `0.5.1` · Windows 10/11 · 只需要安装插件，不修改 DSH 的 `app.asar`
 
 ![审批通知](docs/screenshots/card-approval.png)
 
@@ -38,19 +38,25 @@
 
 ### 全屏 / 勿扰
 
-发送前查询 `SHQueryUserNotificationState`：
+发通知的同一次 PowerShell 调用内查询 `SHQueryUserNotificationState`（不再单独启动查询进程）：
 
 - 正常状态使用持久 `reminder` 场景。
 - 全屏、演示、勿扰等抑制状态在 Windows 11 22H2+ 使用 `urgent`，Windows 10 / 更早版本使用 `alarm`。
 - 查询失败安全回落 `reminder`。
 - 独占全屏 DirectX 游戏下 Windows 本身不画通知横幅，任何通知都受此系统限制。
 
+### 弹出延迟
+
+- 主窗失焦或隐藏时不做空闲时间查询，直接显示通知；仅主窗前台且可见时才查询空闲时间（用于 180 秒判定）。
+- 通知场景查询与发通知合并在同一次 PowerShell 调用中。
+- 开发机实测（Windows 11 Build 26300）：后台审批通知约 0.43 秒，任务完成通知约 0.41 秒；主窗前台但空闲达到 180 秒的审批路径约 0.76 秒（含一次空闲查询）。首次注册 activator 或杀毒软件扫描时，首次通知会更慢。
+
 ## 架构：一个纯插件，Host + Client 两半边
 
 | 半边 | 文件 | 职责 |
 | --- | --- | --- |
 | Host | `lib/index.js`、`lib/service.js`、`lib/routes.js`、`lib/approval-card.js` | 在 DSH 宿主进程内运行；管理通知任务、参数校验、任务归属与取消；注册仅回环可用的同源路由 `/dsh-approval-float/*` |
-| Host 原生层 | `files/lib/win-approval-toast.js`、`.ps1`、`.cpp` | 用 PowerShell / WinRT 发送与撤回 Windows 通知；用 HKCU 协议处理器 / COM activator 接收按钮和输入框回传 |
+| Host 原生层 | `files/lib/win-approval-toast.js`、`.ps1`、`.cpp` | 用 PowerShell / WinRT 发送与撤回 Windows 通知；发通知的同一次调用内查询 QUNS 并选择通知场景；用 HKCU 协议处理器 / COM activator 接收按钮和输入框回传 |
 | Client | `lib/client.js` | 监听 `approval/request`，判断窗口状态，执行会话级授权，发起通知并处理任务完成通知 |
 
 不需要桌面壳桥接，不修改 Electron 的 `main.js` / `preload-app.cjs`，不需要给 `resources/app.asar` 打补丁。
@@ -112,7 +118,7 @@ reg delete "HKCU\Software\Classes\CLSID\{C4A9E1D7-6F28-4B53-8A91-3E7D0B5C2F64}" 
 | --- | --- |
 | `0.4.0-rc.1` | 已验证：插件可安装并激活，Host 路由注册成功，原生 Toast 的发送 / 快捷回复回传 / 撤回探针通过 |
 | `0.4.0-rc.2` | 已验证（2026-12-30）：插件为 active，Host 路由鉴权正常；升级后任务完成通知实机发送 / 撤回成功，离线回归通过 |
-| `0.2.2-rc.5` 及更早版本 | 不支持 0.5.0；旧版需要宿主补丁，请使用历史版本 `0.4.1` |
+| `0.2.2-rc.5` 及更早版本 | 不支持 0.5.x；旧版需要宿主补丁，请使用历史版本 `0.4.1` |
 
 ## 已知限制
 
