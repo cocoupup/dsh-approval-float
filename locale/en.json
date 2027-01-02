@@ -1,6 +1,6 @@
 {
   "meta": {
     "title": "Approval Float",
-    "description": "Shows Windows approval requests and task-finished quick replies when the DeepSeek Harness desktop window is in the background."
+    "description": "Shows Windows approval requests, user questions and task-finished quick replies when the DeepSeek Harness desktop window is in the background."
   }
 }

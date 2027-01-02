@@ -541,11 +541,12 @@ export class DesktopApprovalToast {
     return { ok: true, detail: "" };
   }
 
-  makeToken(key, action) {
+  makeToken(key, action, value) {
     const token = randomBytes(16).toString("hex");
     this.tokens.set(token, {
       key,
       action,
+      ...value === undefined ? {} : { value },
       expiresAt: this.now() + ACTION_TTL_MS
     });
     while (this.tokens.size > MAX_TOKENS) {
@@ -681,6 +682,74 @@ export class DesktopApprovalToast {
     });
   }
 
+  /**
+   * Post a user-question toast whose buttons are the offered choices. Each
+   * choice resolves with its action id; the body click resolves as open.
+   */
+  async question(card) {
+    if (this.fault === "unavailable") {
+      this.warn("[approval-toast] fault injection: Windows toast is unavailable");
+      return null;
+    }
+    if (this.fault === "throw") {
+      throw new Error("approval toast fault injection");
+    }
+    if (!this.available() || this.disposed) return null;
+    if (this.pending.has(card.key)) return null;
+    if (!(await this.register())) return null;
+
+    const actions = Array.isArray(card.actions) ? card.actions : [];
+    if (actions.length === 0) return null;
+    const tag = this.nextTag();
+    const tokens = [];
+    const choices = [];
+    let openToken = "";
+    for (const action of actions) {
+      if (action.id === "open") {
+        if (openToken.length === 0) openToken = this.makeToken(card.key, "open");
+        choices.push({ text: text(action.label, 40), args: "dsh-approval-float://open?token=" + openToken });
+        continue;
+      }
+      const token = this.makeToken(card.key, "option", action.id);
+      tokens.push(token);
+      choices.push({ text: text(action.label, 40), args: "dsh-approval-float://option?token=" + token });
+    }
+    if (openToken.length === 0) openToken = this.makeToken(card.key, "open");
+    tokens.push(openToken);
+    const body = [text(card.question, 600), text(card.detail, 1200)].filter(Boolean).join("\n");
+    const payload = {
+      aumid: APPROVAL_TOAST_AUMID,
+      kind: "question",
+      title: text(card.title, 160) || "DeepSeek Harness",
+      body,
+      tag,
+      choices,
+      openToken,
+      sound: false,
+      persist: true,
+      // Resolve QUNS inside the posting helper: one PowerShell launch instead of two.
+      scenario: "auto",
+      osBuild: this.osBuild,
+      urgentMinBuild: URGENT_MIN_BUILD,
+      audio: '<audio silent="true"/>',
+      comActivation: this.comActivation
+    };
+    const encoded = Buffer.from(JSON.stringify(payload), "utf8").toString("base64");
+    const posted = await this.runPowerShell(["-Base64", encoded]);
+    if (!posted.ok) {
+      for (const token of tokens) this.tokens.delete(token);
+      this.warn("[approval-toast] could not post Windows question toast: " + posted.detail);
+      return null;
+    }
+    this.traceScenario("question", card.key, posted.stdout);
+    this.trace("question-posted", { key: card.key, tag });
+
+    return new Promise((resolve) => {
+      this.pending.set(card.key, { resolve, tag, tokens, question: true });
+      this.startPolling();
+    });
+  }
+
   startPolling() {
     if (this.poll !== undefined) return;
     this.poll = setInterval(() => this.takeActions(), 250);
@@ -733,7 +802,7 @@ export class DesktopApprovalToast {
     if (url.protocol !== PROTOCOL + ":") return null;
     const action = String(url.hostname || "").toLowerCase();
     if (action !== "allow" && action !== "allow-session" && action !== "reject"
-      && action !== "open" && action !== APPROVAL_TOAST_NOTICE_ACTION) return null;
+      && action !== "open" && action !== APPROVAL_TOAST_NOTICE_ACTION && action !== "option") return null;
     const token = text(url.searchParams.get("token"), 200);
     const record = this.tokens.get(token);
     if (record === undefined) return null;
@@ -742,6 +811,7 @@ export class DesktopApprovalToast {
     return {
       action,
       key: record.key,
+      ...action === "option" ? { id: record.value } : {},
       ...action === APPROVAL_TOAST_NOTICE_ACTION
         ? { text: text(url.searchParams.get("text"), 4000).trim() }
         : {}
@@ -797,7 +867,8 @@ export class DesktopApprovalToast {
       key,
       action: value.action,
       textLength: typeof value.text === "string" ? value.text.length : 0,
-      notice: record.notice === true
+      notice: record.notice === true,
+      question: record.question === true
     });
     this.pending.delete(key);
     if (record.timer !== undefined) clearTimeout(record.timer);
@@ -813,6 +884,11 @@ export class DesktopApprovalToast {
       record.resolve(value.action === APPROVAL_TOAST_NOTICE_ACTION
         ? { action: value.action, text: value.text }
         : { action: value.action });
+      void this.removeTag(record.tag);
+    } else if (record.question) {
+      record.resolve(value.action === "open"
+        ? { action: "open" }
+        : { action: "option", id: value.id });
       void this.removeTag(record.tag);
     } else {
       record.resolve(value.action);

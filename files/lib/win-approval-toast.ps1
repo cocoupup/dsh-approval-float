@@ -24,7 +24,10 @@ param(
     # OS build, print it and exit without showing a notification. Used by the
     # offline regression to check the mapping below.
     [int]$ScenarioForState = -1,
-    [int]$ScenarioOsBuild = 0
+    [int]$ScenarioOsBuild = 0,
+    # Diagnostic helper: build and print the toast XML for the payload and exit
+    # without loading WinRT or showing a notification.
+    [switch]$RenderXml
 )
 
 $ErrorActionPreference = "Stop"
@@ -93,9 +96,6 @@ public static class DshApprovalQuns {
     exit 0
 }
 
-[Windows.UI.Notifications.ToastNotificationManager, Windows.UI.Notifications, ContentType = WindowsRuntime] | Out-Null
-[Windows.Data.Xml.Dom.XmlDocument, Windows.Data.Xml.Dom.XmlDocument, ContentType = WindowsRuntime] | Out-Null
-
 function XmlEscape([string]$Value) {
     if ($null -eq $Value) { return "" }
     return $Value.Replace("&", "&amp;").Replace("<", "&lt;").Replace(">", "&gt;").Replace('"', "&quot;").Replace("'", "&apos;")
@@ -126,9 +126,8 @@ public static class DshApprovalQuns {
     $scenarioName = Resolve-DshApprovalScenario -State $qunsState -Build ([int]$payload.osBuild) -UrgentMinBuild $urgentMin
 }
 
-$notifier = [Windows.UI.Notifications.ToastNotificationManager]::CreateToastNotifier($payload.aumid)
-
 if ($RemoveTag -ne "") {
+    [Windows.UI.Notifications.ToastNotificationManager, Windows.UI.Notifications, ContentType = WindowsRuntime] | Out-Null
     [Windows.UI.Notifications.ToastNotificationManager]::History.Remove($RemoveTag, "dsh-approval-float", $payload.aumid)
     exit 0
 }
@@ -164,6 +163,13 @@ if ($payload.allowToken) {
     }
     $actionButtons += '<action content="' + (XmlEscape $payload.rejectText) + '"' + $activationAttribute + ' arguments="' + $rejectArgs + '"/>'
 }
+if ($payload.choices) {
+    # Generic answer buttons (user questions): each choice carries its own
+    # single-use token URL; one of them may be the plain "open DSH" action.
+    foreach ($choice in @($payload.choices)) {
+        $actionButtons += '<action content="' + (XmlEscape $choice.text) + '"' + $activationAttribute + ' arguments="' + (XmlEscape $choice.args) + '"/>'
+    }
+}
 $actions = ""
 if ($inputs -ne "" -or $actionButtons -ne "") { $actions = '<actions>' + $inputs + $actionButtons + '</actions>' }
 
@@ -197,6 +203,17 @@ $audio = if ($payload.audio) { $payload.audio } elseif (-not $payload.sound) { '
 # Windows ignore the audio node (and can flag the content invalid), which used
 # to pin the toast into silent reminder mode even when sound was requested.
 $xml = '<toast' + $scenario + $launch + '>' + $visual + $audio + $actions + '</toast>'
+
+if ($RenderXml) {
+    # Print UTF-8 regardless of the console code page so diagnostics/tests read labels intact.
+    [Console]::OutputEncoding = [Text.UTF8Encoding]::new($false)
+    [Console]::Out.Write($xml)
+    exit 0
+}
+
+[Windows.UI.Notifications.ToastNotificationManager, Windows.UI.Notifications, ContentType = WindowsRuntime] | Out-Null
+[Windows.Data.Xml.Dom.XmlDocument, Windows.Data.Xml.Dom.XmlDocument, ContentType = WindowsRuntime] | Out-Null
+$notifier = [Windows.UI.Notifications.ToastNotificationManager]::CreateToastNotifier($payload.aumid)
 
 $doc = New-Object Windows.Data.Xml.Dom.XmlDocument
 $doc.LoadXml($xml)

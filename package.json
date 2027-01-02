@@ -1,7 +1,7 @@
 {
   "name": "dsh-approval-float",
-  "version": "0.5.1",
-  "description": "Windows approval requests and task-finished quick replies routed by DSH window state.",
+  "version": "0.6.0",
+  "description": "Windows approval requests, user questions and task-finished quick replies routed by DSH window state.",
   "license": "MIT",
   "repository": {
     "type": "git",
@@ -53,6 +53,7 @@
     "deepseek-harness",
     "windows",
     "notifications",
-    "approval"
+    "approval",
+    "question"
   ]
 }
